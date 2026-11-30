@@ -61,12 +61,15 @@ This repository is a research prototype. It is **not a clinical product** and it
 │   ├── package-lock.json
 │   ├── eslint.config.js
 │   ├── src/App.jsx              # Navigation and page routes
-│   ├── src/pages/               # Dashboard, experiments, leaderboard, etc.
+│   ├── src/pages/               # Dashboard, experiments, MGDA, Phase 3, etc.
 │   ├── src/services/api.js      # HTTP and training WebSocket client
 │   ├── vite.config.js           # Dev server and backend proxy
 │   └── nginx.conf               # Container web server and API proxy
 ├── scripts/
 │   ├── run_experiments.py       # Phase 1/2/3 training CLI
+│   ├── run_phase3_bayesian.py   # Standalone resumable Phase 3 TPE CLI
+│   ├── diagnose_mgda.py         # Bounded MGDA gradient/weight diagnostic
+│   ├── run_mgda_normalization_ablation.py
 │   ├── evaluate_model.py        # Checkpoint evaluation CLI
 │   ├── cn1_split_analysis.py    # Simulated network-profile split analysis
 │   ├── cn5_differential_privacy.py
@@ -85,6 +88,8 @@ This repository is a research prototype. It is **not a clinical product** and it
 │   ├── preprocess_cache.py      # Patch-cache build and validation CLI
 │   ├── metrics.py               # Segmentation and sampled-patch metrics
 │   ├── trainer.py               # Training loop and checkpoints
+│   ├── mgda.py                  # MGDA solver and gradient diagnostics
+│   ├── phase3_bayesian.py       # Persistent Optuna study orchestration
 │   ├── experiment.py            # Phase orchestration and Phase 2 resume
 │   ├── federated.py             # Flower-based federated simulation/client
 │   └── warmup.py                # Model warmup utility
@@ -177,6 +182,9 @@ $env:DATA_ROOT = "D:\lung-nodule\data\luna16"
 $env:LUNA16_CACHE_DIR = "D:\lung-nodule\data\patches_cache_v3_smoke"
 $env:DATABASE_URL = "sqlite:///D:/lung-nodule/data/lung_nodule.db"
 $env:EXPERIMENTS_DIR = "D:\lung-nodule\experiments"
+# Local-only unauthenticated edge development; use a shared secret outside dev.
+$env:APP_ENV = "development"
+$env:EDGE_API_TOKEN = ""
 Set-Location backend
 ..\venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
@@ -216,6 +224,9 @@ export DATA_ROOT="$PWD/data/luna16"
 export LUNA16_CACHE_DIR="$PWD/data/patches_cache_v3_smoke"
 export DATABASE_URL="sqlite:///$PWD/data/lung_nodule.db"
 export EXPERIMENTS_DIR="$PWD/experiments"
+# Local-only unauthenticated edge development; use a shared secret outside dev.
+export APP_ENV=development
+export EDGE_API_TOKEN=""
 
 cd backend
 python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
@@ -275,7 +286,7 @@ The cache endpoint reports the runtime-resolved paths, validation result, patch 
 
 ## Training experiments
 
-`scripts/run_experiments.py` supports three fixed-weight experiment phases and a separate MGDA strategy. Commands below assume a validated cache exists and matches the selected subsets. The `--cache-dir` value must be visible to the training process.
+`scripts/run_experiments.py` supports fixed-weight Phases 1–3, an MGDA Phase 4 screening study, and a standalone MGDA run strategy. Commands below assume a validated cache exists and matches the selected subsets. The `--cache-dir` value must be visible to the training process.
 
 ### MGDA: adaptive all-loss training
 
@@ -285,6 +296,7 @@ Select MGDA with `--strategy mgda`. It runs one all-objective experiment using B
 python scripts/run_experiments.py `
   --strategy mgda `
   --data .\data\luna16 `
+  --cache-dir .\data\patches_cache_v3 `
   --train-subsets 1 `
   --validation-subset 0 `
   --out .\experiments `
@@ -300,8 +312,8 @@ Three MGDA profiles are available via `--mgda-profile`: `raw_mask_head` preserve
 The new profiles can be run independently with the baseline's split and training settings:
 
 ```powershell
-python scripts/run_experiments.py --strategy mgda --mgda-profile raw_shared_path --data .\data\luna16 --train-subsets 1 --validation-subset 0 --epochs 10 --batch-size 4 --lr 0.005
-python scripts/run_experiments.py --strategy mgda --mgda-profile unit_shared_path --data .\data\luna16 --train-subsets 1 --validation-subset 0 --epochs 10 --batch-size 4 --lr 0.005
+python scripts/run_experiments.py --strategy mgda --mgda-profile raw_shared_path --data .\data\luna16 --cache-dir .\data\patches_cache_v3 --train-subsets 1 --validation-subset 0 --epochs 10 --batch-size 4 --lr 0.005
+python scripts/run_experiments.py --strategy mgda --mgda-profile unit_shared_path --data .\data\luna16 --cache-dir .\data\patches_cache_v3 --train-subsets 1 --validation-subset 0 --epochs 10 --batch-size 4 --lr 0.005
 ```
 
 Before longer runs, inspect a few cached positive patches with the bounded diagnostic:
@@ -357,6 +369,8 @@ Phase 2 writes per-configuration files under the output directory and aggregate 
 
 ### Phase 3: Optuna search
 
+Phase 3 samples all five loss weights with Optuna TPE, normalizes them to sum to one, and runs sequentially on CUDA. The default study target is 30 completed trials with 10 epochs per trial and seed 42. The SQLite study resumes on rerun; artifacts are isolated under `experiments/phase3/studies/<study-name>/` when `--out .\experiments` is used. Use a distinct study name to start a separate study. The objective is `0.5 × validation Dice + 0.3 × (1 − clipped HD95/100) + 0.2 × Boundary F1`.
+
 ```powershell
 python scripts/run_experiments.py `
   --phase 3 `
@@ -364,14 +378,18 @@ python scripts/run_experiments.py `
   --cache-dir .\data\patches_cache_v3 `
   --train-subsets 1 `
   --validation-subset 0 `
-  --out .\experiments_phase3 `
-  --epochs 30 `
-  --n-trials 100
+  --out .\experiments `
+  --epochs-per-trial 10 `
+  --n-trials 30 `
+  --seed 42 `
+  --study-name lung_nodule_loss_weights_v1
 ```
+
+An equivalent dedicated CLI (`scripts/run_phase3_bayesian.py`) also supports `--dry-run`. It requires `--data-root`; CUDA is required for actual trials. Trial summaries, epoch histories, checkpoints, `trials.csv`, `phase3_best.json`, and `optuna_study.db` stay in the study directory. With the default `experiments/` output root they are ignored by Git; for a custom root, check ignore status before staging anything.
 
 ### Short Phase 1 smoke run
 
-Use a unique output location and a tiny epoch count to check that the selected cache loads and training starts. **Phase 1 runs all six ablations**, each for one epoch in this example; it is not a single-configuration run. This still performs real model training and requires a valid cache and adequate memory:
+Use a unique output location and a tiny epoch count to check that the selected cache loads and training starts. **Phase 1 runs all five single-loss ablations**, each for one epoch in this example; it is not a single-configuration run. This still performs real model training and requires a valid cache and adequate memory:
 
 ```powershell
 python scripts/run_experiments.py `
@@ -430,6 +448,8 @@ The React app is served at `/` and has these pages:
 | --- | --- | --- |
 | `/` | Dashboard | Runtime health, experiment summary, epoch plots, persisted activity, reports |
 | `/experiments` | Experiments | Create, start, inspect, monitor, and remove database experiment records |
+| `/mgda` | MGDA Runs | MGDA run configuration, per-epoch task weights/coefficients/losses/gradient diagnostics, validation history, and logs |
+| `/phase3` | Phase 3 TPE | Persisted Optuna studies, trial scores/weights/configs, epoch history, checkpoint status, and CSV export |
 | `/leaderboard` | Leaderboard | Filter and compare persisted experiments, validation metrics, Pareto view |
 | `/inference` | Inference | Upload an exported RGB 64×64 2.5D patch; inspect detections and history |
 | `/edge` | Edge Network | Registered nodes and persisted network measurements, with prototype limitations |
@@ -463,8 +483,9 @@ Interactive request/response schemas are available at <http://localhost:8000/doc
 | --- | --- | --- |
 | `POST` | `/api/experiments/` | Validate and create a pending experiment record/configuration |
 | `GET` | `/api/experiments/` | List experiment records; accepts `phase`, `status`, `limit`, `offset` |
+| `GET` | `/api/experiments/phase3/studies` | Read local Phase 3 study summaries and per-trial artifacts from `EXPERIMENTS_DIR/phase3/studies` |
 | `GET` | `/api/experiments/{id}` | Get one experiment |
-| `GET` | `/api/experiments/{id}/details` | Configuration, run history, and captured terminal log |
+| `GET` | `/api/experiments/{id}/details` | Configuration, database epoch rows, saved artifact history/summary, and captured log |
 | `GET` | `/api/experiments/{id}/runs` | Epoch metrics |
 | `GET` | `/api/experiments/{id}/summary` | Experiment summary |
 | `GET` | `/api/experiments/{id}/logs` | Captured terminal log |
@@ -476,7 +497,7 @@ Interactive request/response schemas are available at <http://localhost:8000/doc
 | `GET` | `/api/results/pareto` | Validation Dice vs. HD95 Pareto set; optional filters |
 | `GET` | `/api/results/experiment/{id}/learning-curve` | Epoch learning curve |
 
-The experiment API and CLI support `loss_weights` (`alpha` BCE, `beta` Dice, `gamma` Boundary, `delta` Focal, `epsilon` distance-transform Hausdorff surrogate), `cache_mode`, `cache_dir`, `patch_size`, epochs, batch size, learning rate, and optional explicit subset split.
+The experiment API and CLI support `loss_weights` (`alpha` BCE, `beta` Dice, `gamma` Boundary, `delta` Focal, `epsilon` distance-transform Hausdorff surrogate), `cache_mode`, `cache_dir`, `patch_size`, epochs, batch size, learning rate, and optional explicit subset split. The website navigation includes separate MGDA and Phase 3 pages. MGDA rows are sourced from synced experiment records and their saved files. The Phase 3 page reads study files directly from the backend host; set `EXPERIMENTS_DIR` to the parent containing `phase3/studies` if the training output is stored outside the default `experiments/` directory. Runtime data, study databases, and checkpoints must be present on that host; these pages do not fetch private artifacts from GitHub.
 
 Example development request (replace the paths and split with files that actually exist on the backend host):
 
@@ -604,7 +625,7 @@ There is no separate frontend test script configured in `frontend/package.json` 
 | `DATA_ROOT` | Backend/training | `data/luna16` (resolved relative to the repository by backend path helpers) |
 | `LUNA16_CACHE_DIR` | Backend | `data/patches_cache_v3_smoke` |
 | `MODEL_PATH` | Backend inference | `experiments/best_model.pth`; must point to an actual compatible checkpoint to load a default model |
-| `EXPERIMENTS_DIR` | Backend checkpoint discovery | `experiments/`; HTTP training artifacts are stored under the repository `experiments/` directory |
+| `EXPERIMENTS_DIR` | Backend checkpoint discovery and Phase 3 dashboard | `experiments/`; HTTP training artifacts use the repository `experiments/` directory and the Phase 3 page scans its `phase3/studies/` subdirectory |
 | `PATCH_SIZE` | Backend | `64` |
 | `PATCH_SPACING_MM` | Backend inference geometry | `1.0` |
 | `SCORE_THRESHOLD` | Backend inference | `0.05` |
@@ -633,7 +654,7 @@ The FastAPI app creates its tables at startup. An initial Alembic migration is a
 
 ## Data, checkpoints, and Git
 
-`.gitignore` excludes `data/`, model weights (`.pth`, `.ckpt`, `.pt`, `.h5`), experiment outputs, SQLite databases, logs, `frontend/node_modules/`, and `.env`. Keep raw scans and cache contents in local storage; do not commit the LUNA16 dataset, patient-derived files, credentials, or large checkpoints. The repository does not automatically upload runtime experiment results to GitHub.
+`.gitignore` excludes `data/`, model weights (`.pth`, `.ckpt`, `.pt`, `.h5`), the `experiments/` directory, several named Phase 2 output directories, evaluation results, SQLite databases, logs, `frontend/node_modules/`, and `.env`. It does not automatically ignore every arbitrary output directory name. Check `git status` and `git check-ignore <path>` before staging custom experiment output roots. Keep raw scans and cache contents in local storage; do not commit the LUNA16 dataset, patient-derived files, credentials, or large checkpoints. The repository does not automatically upload runtime experiment results to GitHub.
 
 The backend database contains `experiments`, `training_runs`, `inference_results`, `edge_nodes`, and `network_logs`. Checkpoints and captured run logs are files under the experiment output directory. Deleting a non-running experiment removes its database record and related epoch rows; it does not promise to remove experiment files. Back up the database and experiment files together if you need to preserve a run.
 
