@@ -14,11 +14,15 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column("network_logs", sa.Column("edge_processing_ms", sa.Float(), nullable=True))
-    op.add_column("network_logs", sa.Column("total_pipeline_ms", sa.Float(), nullable=True))
+    existing = {column["name"] for column in sa.inspect(op.get_bind()).get_columns("network_logs")}
+    if "edge_processing_ms" not in existing:
+        op.add_column("network_logs", sa.Column("edge_processing_ms", sa.Float(), nullable=True))
+    if "total_pipeline_ms" not in existing:
+        op.add_column("network_logs", sa.Column("total_pipeline_ms", sa.Float(), nullable=True))
     # Historical latency_ms values may be either RTT or edge processing time.
     # Keep old rows unversioned because their true semantics cannot be recovered.
-    op.add_column("network_logs", sa.Column("timing_schema_version", sa.Integer(), nullable=True))
+    if "timing_schema_version" not in existing:
+        op.add_column("network_logs", sa.Column("timing_schema_version", sa.Integer(), nullable=True))
 
 
 def downgrade() -> None:

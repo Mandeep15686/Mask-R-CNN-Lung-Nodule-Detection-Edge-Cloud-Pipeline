@@ -184,6 +184,7 @@ async def create_experiment(
             "batch_size": payload.batch_size,
             "lr": payload.lr,
             "training_strategy": payload.training_strategy,
+            "use_mgda": payload.training_strategy == "mgda",
             "mgda_gradient_normalization": payload.mgda_gradient_normalization,
             "mgda_parameter_scope": payload.mgda_parameter_scope,
         })
@@ -510,39 +511,26 @@ async def _run_experiment_bg(exp_id: int, config_json: dict, inference_engine=No
             }
             import sys
             sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../")))
-            from training.trainer import Trainer
+            from training.trainer import build_trainer
 
             logger.info("Starting experiment %s (id=%s)", experiment_id, exp_id)
             logger.info("Run directory: %s", run_dir)
             logger.info("Configuration: %s", json.dumps(full_cfg, sort_keys=True))
 
-            class DBCallbackTrainer(Trainer):
-                def _train_epoch(self, epoch):
-                    self._latest_train_metrics = super()._train_epoch(epoch)
-                    return self._latest_train_metrics
-
-                def _val_epoch(self, epoch):
-                    result = super()._val_epoch(epoch)
-                    # Log to DB
-                    train_metrics = getattr(self, "_latest_train_metrics", {})
-                    train_metrics = {
-                        **train_metrics,
-                        "lr": self.optimizer.param_groups[0]["lr"],
-                    }
-                    _log_epoch_to_db(
-                        exp_id, fold, epoch, train_metrics, result,
-                    )
-                    _broadcast_progress(exp_id, epoch, {
-                        **train_metrics,
-                        **result,
-                    }, event_loop)
-                    return result
+            def on_epoch(epoch, train_metrics, val_metrics):
+                _log_epoch_to_db(exp_id, fold, epoch, train_metrics, val_metrics)
+                _broadcast_progress(exp_id, epoch, {
+                    **train_metrics,
+                    **val_metrics,
+                }, event_loop)
 
             def train_run():
                 previous_id = getattr(_experiment_log_context, "experiment_id", None)
                 _experiment_log_context.experiment_id = exp_id
                 try:
-                    trainer = DBCallbackTrainer(full_cfg, str(run_dir))
+                    trainer = build_trainer(
+                        full_cfg, str(run_dir), epoch_callback=on_epoch
+                    )
                     # Persist the resolved UID lists (not just subset numbers)
                     # before training and checkpoint creation.
                     from ..database import SessionLocal as SplitSessionLocal

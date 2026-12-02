@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from .database import create_tables
+from .database import upgrade_database
 from .data_config import runtime_data_info
 from .routes import inference, experiments, results, edge, dashboard
 
@@ -24,7 +24,14 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     """Startup / shutdown lifecycle."""
     logger.info("Starting Lung Nodule Detection API...")
-    create_tables()
+    app_env = os.getenv("APP_ENV", "production").strip().lower()
+    if app_env not in {"dev", "development", "test", "testing"} and not os.getenv(
+        "EDGE_API_TOKEN", ""
+    ).strip():
+        raise RuntimeError(
+            "EDGE_API_TOKEN is required outside development/test environments"
+        )
+    upgrade_database()
     # Index existing checkpoint folders so website pages see runs even when
     # the optional one-time CLI importer has not been run manually.
     if os.getenv("APP_ENV", "production").lower() != "test":

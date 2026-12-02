@@ -72,6 +72,7 @@ services:
       - SPLIT_LAYER=layer2
       - COMPRESSION=int8
       - EDGE_API_TOKEN=${EDGE_API_TOKEN:-}
+      - APP_ENV=${APP_ENV:-production}
       - EDGE_MODEL_PATH=${EDGE_MODEL_PATH:-/app/experiments/best_model.pth}
       - PATCH_SIZE=64
     depends_on:

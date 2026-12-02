@@ -9,13 +9,17 @@ from alembic import context
 # Add parent to path so app.database can be imported
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from app.database import Base  # noqa: F401 — imports all models
+from app.database import Base, DATABASE_URL  # noqa: F401 — imports all models
 
 config = context.config
 
 # Override sqlalchemy.url from env var if present
-database_url = os.getenv("DATABASE_URL", "sqlite:///./lung_nodule.db")
-config.set_main_option("sqlalchemy.url", database_url)
+database_url = (
+    config.attributes.get("database_url")
+    or os.getenv("DATABASE_URL")
+    or DATABASE_URL
+)
+config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)

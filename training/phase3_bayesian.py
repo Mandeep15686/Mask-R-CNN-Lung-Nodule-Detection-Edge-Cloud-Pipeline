@@ -223,9 +223,9 @@ class Phase3TrialTrainer:
         run_dir: str,
         optuna_trial: Optional[Any] = None,
     ) -> None:
-        from .trainer import Trainer          # avoid circular at import time
+        from .trainer import build_trainer     # avoid circular at import time
 
-        self._trainer = Trainer(config, run_dir)
+        self._trainer = build_trainer(config, run_dir)
         self._optuna_trial = optuna_trial
         self.run_dir = self._trainer.run_dir  # expose for external callers
 

@@ -143,26 +143,45 @@ class NetworkLog(Base):
 # ---------------------------------------------------------------------------
 
 def create_tables():
+    """Create current model tables for tests and explicit local setup only.
+
+    Production startup uses :func:`upgrade_database` so schema changes have a
+    single versioned source of truth.
+    """
     Base.metadata.create_all(bind=engine)
-    # Additive SQLite migration for validation loss; preserves existing runs.
-    if "sqlite" in DATABASE_URL:
-        from sqlalchemy import inspect, text
-        columns = {column["name"] for column in inspect(engine).get_columns("training_runs")}
-        if "val_total_loss" not in columns:
-            with engine.begin() as connection:
-                connection.execute(text("ALTER TABLE training_runs ADD COLUMN val_total_loss FLOAT"))
-        network_columns = {
-            column["name"] for column in inspect(engine).get_columns("network_logs")
-        }
-        with engine.begin() as connection:
-            if "edge_processing_ms" not in network_columns:
-                connection.execute(text("ALTER TABLE network_logs ADD COLUMN edge_processing_ms FLOAT"))
-            if "total_pipeline_ms" not in network_columns:
-                connection.execute(text("ALTER TABLE network_logs ADD COLUMN total_pipeline_ms FLOAT"))
-            if "timing_schema_version" not in network_columns:
-                # Existing records remain NULL because their latency semantics
-                # cannot be recovered reliably from the stored data.
-                connection.execute(text("ALTER TABLE network_logs ADD COLUMN timing_schema_version INTEGER"))
+
+
+def upgrade_database() -> None:
+    """Apply Alembic migrations to the configured application database.
+
+    Older releases called ``create_tables`` during startup, so an existing
+    database can have the complete schema but no Alembic version table. Stamp
+    that schema at the initial revision and let idempotent additive revisions
+    bring it up to head. A partial legacy schema fails clearly rather than
+    being mistaken for a fresh database.
+    """
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import inspect
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    alembic_cfg = Config(str(backend_dir / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    alembic_cfg.set_main_option("sqlalchemy.url", DATABASE_URL.replace("%", "%%"))
+    alembic_cfg.attributes["database_url"] = DATABASE_URL
+
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+    legacy_tables = {"experiments", "training_runs", "inference_results", "edge_nodes", "network_logs"}
+    if "alembic_version" not in existing_tables and existing_tables.intersection(legacy_tables):
+        missing = legacy_tables - existing_tables
+        if missing:
+            raise RuntimeError(
+                "Cannot migrate a partial legacy database; missing tables: "
+                + ", ".join(sorted(missing))
+            )
+        command.stamp(alembic_cfg, "0001")
+    command.upgrade(alembic_cfg, "head")
 
 
 def get_db() -> Generator[Session, None, None]:

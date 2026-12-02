@@ -11,7 +11,7 @@ import hashlib
 import csv
 import random
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import torch
 import torch.optim as optim
@@ -111,8 +111,14 @@ class Trainer:
     Manages a single training run for a given loss weight configuration.
     """
 
-    def __init__(self, config: dict, run_dir: str):
+    def __init__(
+        self,
+        config: dict,
+        run_dir: str,
+        epoch_callback: Optional[Callable[[int, dict, dict], None]] = None,
+    ):
         self.config = config
+        self.epoch_callback = epoch_callback
         # Persist target provenance alongside every new run so standalone artifacts
         # cannot be mistaken for evaluation against expert-drawn contours.
         self.config.update(SEGMENTATION_PROVENANCE)
@@ -677,6 +683,9 @@ class Trainer:
                     _fmt_metric(train_metrics.get("mgda_optimizer_step_norm_estimate"), ".6g"),
                     int(train_metrics.get("mgda_active_batches", 0.0)),
                 )
+            if self.epoch_callback is not None:
+                callback_metrics = {**train_metrics, "lr": current_lr}
+                self.epoch_callback(epoch, callback_metrics, dict(val_metrics))
 
         # Final summary
         summary = {
@@ -766,7 +775,12 @@ class MGDATrainer(Trainer):
     logits so task losses can be scalarized before the single optimizer step.
     """
 
-    def __init__(self, config: dict, run_dir: str):
+    def __init__(
+        self,
+        config: dict,
+        run_dir: str,
+        epoch_callback: Optional[Callable[[int, dict, dict], None]] = None,
+    ):
         cfg = dict(config)
         cfg["training_strategy"] = "mgda"
         cfg["mgda_use_configured_tasks"] = True
@@ -777,7 +791,7 @@ class MGDATrainer(Trainer):
         cfg["mgda_parameter_scope"] = (
             "mask_head" if self.mgda_param_scope == "mask_head" else "shared_mask_path"
         )
-        super().__init__(cfg, run_dir)
+        super().__init__(cfg, run_dir, epoch_callback=epoch_callback)
         self.config["use_mgda"] = True
         self.config["mgda_param_scope"] = self.mgda_param_scope
         self.config["mgda_log_conflict"] = bool(cfg.get("mgda_log_conflict", False))
@@ -830,8 +844,17 @@ class MGDATrainer(Trainer):
         return metrics
 
 
-def build_trainer(config: dict, run_dir: str) -> Trainer:
+def build_trainer(
+    config: dict,
+    run_dir: str,
+    *,
+    epoch_callback: Optional[Callable[[int, dict, dict], None]] = None,
+) -> Trainer:
     """Construct the configured trainer while preserving legacy defaults."""
     if config.get("use_mgda", False):
-        return MGDATrainer(config, run_dir)
-    return Trainer(config, run_dir)
+        if epoch_callback is None:
+            return MGDATrainer(config, run_dir)
+        return MGDATrainer(config, run_dir, epoch_callback=epoch_callback)
+    if epoch_callback is None:
+        return Trainer(config, run_dir)
+    return Trainer(config, run_dir, epoch_callback=epoch_callback)

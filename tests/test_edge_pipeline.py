@@ -390,3 +390,58 @@ class TestNetworkMonitor:
         assert s["avg_bandwidth_mbps"] == pytest.approx(150.0)
         assert s["avg_latency_ms"]     == pytest.approx(15.0)
         assert s["n_probes"] == 2
+
+
+class TestEdgeScanAuthentication:
+    def test_scan_requires_shared_token_in_production(self, monkeypatch):
+        import asyncio
+        from aiohttp.test_utils import TestClient, TestServer
+        import edge_node
+
+        class FakeNode:
+            async def process_scan(self, image_bytes, scan_uid):
+                return {"scan_uid": scan_uid, "source": "cloud", "nodules": []}
+
+            async def predict_local(self, image_bytes, scan_uid):
+                raise AssertionError("valid cloud request should not fall back")
+
+        monkeypatch.setenv("APP_ENV", "production")
+        monkeypatch.setenv("EDGE_API_TOKEN", "integration-test-secret")
+
+        async def exercise():
+            async with TestClient(TestServer(edge_node._create_http_app(FakeNode()))) as client:
+                missing = await client.post("/scan?scan_uid=auth-test", data=b"image")
+                assert missing.status == 401
+                accepted = await client.post(
+                    "/scan?scan_uid=auth-test", data=b"image",
+                    headers={"X-Edge-Token": "integration-test-secret"},
+                )
+                assert accepted.status == 200
+                assert (await accepted.json())["scan_uid"] == "auth-test"
+
+        asyncio.run(exercise())
+
+    def test_missing_token_only_allows_explicit_development_mode(self, monkeypatch):
+        import asyncio
+        from aiohttp.test_utils import TestClient, TestServer
+        import edge_node
+
+        class FakeNode:
+            async def process_scan(self, image_bytes, scan_uid):
+                return {"scan_uid": scan_uid, "source": "cloud", "nodules": []}
+
+            async def predict_local(self, image_bytes, scan_uid):
+                raise AssertionError("should not be called")
+
+        async def request_status(app_env):
+            monkeypatch.setenv("APP_ENV", app_env)
+            monkeypatch.delenv("EDGE_API_TOKEN", raising=False)
+            async with TestClient(TestServer(edge_node._create_http_app(FakeNode()))) as client:
+                response = await client.post("/scan", data=b"image")
+                return response.status
+
+        async def exercise():
+            assert await request_status("production") == 503
+            assert await request_status("development") == 200
+
+        asyncio.run(exercise())

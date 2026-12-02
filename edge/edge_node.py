@@ -14,6 +14,7 @@ Responsibilities:
 """
 
 import asyncio
+import hmac
 import json
 import logging
 import os
@@ -473,7 +474,31 @@ async def _http_server(edge_node: EdgeNode, host: str = "0.0.0.0", port: int = 9
     """Minimal aiohttp HTTP server to accept scan submissions from PACS."""
     from aiohttp import web
 
+    app = _create_http_app(edge_node)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, host, port)
+    await site.start()
+    logger.info(f"Edge HTTP server listening on {host}:{port}")
+    return runner
+
+
+def _create_http_app(edge_node: EdgeNode):
+    """Build edge HTTP routes; scan ingestion requires the shared node token."""
+    from aiohttp import web
+
     async def handle_scan(request: web.Request) -> web.Response:
+        expected = os.getenv("EDGE_API_TOKEN", "").strip()
+        app_env = os.getenv("APP_ENV", "production").strip().lower()
+        supplied = request.headers.get("X-Edge-Token", "")
+        if not expected:
+            if app_env not in {"dev", "development", "test", "testing"}:
+                raise web.HTTPServiceUnavailable(
+                    text="Scan ingestion is disabled until EDGE_API_TOKEN is configured"
+                )
+        elif not hmac.compare_digest(supplied, expected):
+            raise web.HTTPUnauthorized(text="Invalid edge node credentials")
+
         scan_uid = request.query.get("scan_uid", f"scan_{int(time.time())}")
         image_bytes = await request.read()
         try:
@@ -495,13 +520,7 @@ async def _http_server(edge_node: EdgeNode, host: str = "0.0.0.0", port: int = 9
     app = web.Application()
     app.router.add_post("/scan", handle_scan)
     app.router.add_get("/health", handle_health)
-
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, host, port)
-    await site.start()
-    logger.info(f"Edge HTTP server listening on {host}:{port}")
-    return runner
+    return app
 
 
 # ---------------------------------------------------------------------------

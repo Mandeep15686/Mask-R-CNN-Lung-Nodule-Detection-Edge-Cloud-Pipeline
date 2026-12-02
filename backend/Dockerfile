@@ -23,6 +23,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy backend + training package
 COPY backend/ /app/backend/
 COPY training/ /app/training/
+COPY scripts/ /app/scripts/
+COPY edge/ /app/edge/
+COPY checkpoint_io.py /app/checkpoint_io.py
 
 WORKDIR /app/backend
 

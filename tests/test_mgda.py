@@ -509,14 +509,32 @@ def test_build_trainer_keeps_fixed_path_and_routes_explicit_mgda(monkeypatch):
     import training.trainer as trainer_module
 
     class StubTrainer:
-        def __init__(self, config, run_dir):
+        def __init__(self, config, run_dir, epoch_callback=None):
             self.config = config
             self.run_dir = run_dir
+            self.epoch_callback = epoch_callback
 
     monkeypatch.setattr(trainer_module, "Trainer", StubTrainer)
     monkeypatch.setattr(trainer_module, "MGDATrainer", StubTrainer)
     assert isinstance(build_trainer({}, "fixed"), StubTrainer)
     assert isinstance(build_trainer({"use_mgda": True}, "mgda"), StubTrainer)
+    assert isinstance(build_trainer({"use_mgda": True}, "api-mgda"), StubTrainer)
+
+
+def test_build_trainer_forwards_epoch_callback(monkeypatch):
+    import training.trainer as trainer_module
+
+    captured = {}
+
+    class StubTrainer:
+        def __init__(self, config, run_dir, epoch_callback=None):
+            captured.update(config=config, run_dir=run_dir, callback=epoch_callback)
+
+    monkeypatch.setattr(trainer_module, "Trainer", StubTrainer)
+    monkeypatch.setattr(trainer_module, "MGDATrainer", StubTrainer)
+    callback = lambda *_args: None
+    trainer_module.build_trainer({"use_mgda": True}, "run", epoch_callback=callback)
+    assert captured["callback"] is callback
 
 
 def test_mgda_capture_training_step_combines_tasks_and_updates_shared_parameters():

@@ -1,0 +1,17 @@
+.git
+.venv
+venv
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+data/
+experiments/
+experiments_*/
+frontend/node_modules/
+frontend/dist/
+*.sqlite
+*.sqlite3
+*.db
+*.log
