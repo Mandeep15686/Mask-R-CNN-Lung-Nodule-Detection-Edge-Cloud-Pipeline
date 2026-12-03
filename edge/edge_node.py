@@ -63,6 +63,34 @@ DP_SENSITIVITY  = float(os.getenv("DP_SENSITIVITY", "1.0"))
 DP_EPSILON_BUDGET = float(os.getenv("DP_EPSILON_BUDGET", str(DP_EPSILON or 1.0)))
 DP_DELTA_BUDGET = float(os.getenv("DP_DELTA_BUDGET", str(DP_DELTA)))
 PROJECT_ROOT    = Path(__file__).resolve().parents[1]
+
+
+def _resolve_edge_model_path(
+    configured_path: str | Path,
+    *,
+    project_root: Path = PROJECT_ROOT,
+    working_directory: Path | None = None,
+) -> Path:
+    """Resolve configured relative paths from the caller or repository root.
+
+    Prefer the caller-relative interpretation when that file exists, which
+    supports commands launched from ``edge/`` (for example
+    ``..\\experiments\\best_model.pth``). Keep repository-root resolution as
+    the fallback used by Compose and root-relative project configuration.
+    """
+    path = Path(configured_path).expanduser()
+    if path.is_absolute():
+        return path.resolve()
+    cwd = Path.cwd() if working_directory is None else Path(working_directory)
+    cwd_candidate = (cwd / path).resolve()
+    project_candidate = (Path(project_root) / path).resolve()
+    if cwd_candidate.is_file():
+        return cwd_candidate
+    if project_candidate.is_file():
+        return project_candidate
+    return project_candidate
+
+
 DP_ACCOUNTANT_PATH = Path(
     os.getenv("DP_ACCOUNTANT_PATH", str(PROJECT_ROOT / "data" / "edge_dp_accountant.json"))
 ).expanduser()
@@ -73,8 +101,7 @@ EDGE_MODEL_PATH = Path(
     or os.getenv("MODEL_PATH")
     or (PROJECT_ROOT / "experiments" / "best_model.pth")
 ).expanduser()
-if not EDGE_MODEL_PATH.is_absolute():
-    EDGE_MODEL_PATH = (PROJECT_ROOT / EDGE_MODEL_PATH).resolve()
+EDGE_MODEL_PATH = _resolve_edge_model_path(EDGE_MODEL_PATH)
 
 
 _dp_accountant: BasicCompositionAccountant | None = None

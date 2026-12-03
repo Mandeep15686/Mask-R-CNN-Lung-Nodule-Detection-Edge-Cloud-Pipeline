@@ -445,3 +445,24 @@ class TestEdgeScanAuthentication:
             assert await request_status("development") == 200
 
         asyncio.run(exercise())
+
+
+def test_edge_model_path_resolves_from_edge_working_directory(tmp_path):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "edge"))
+    from edge_node import _resolve_edge_model_path
+
+    project_root = tmp_path / "lung-nodule"
+    edge_directory = project_root / "edge"
+    checkpoint = project_root / "experiments" / "best_model.pth"
+    edge_directory.mkdir(parents=True)
+    checkpoint.parent.mkdir(parents=True)
+    checkpoint.write_bytes(b"checkpoint")
+
+    resolved = _resolve_edge_model_path(
+        r"..\experiments\best_model.pth",
+        project_root=project_root,
+        working_directory=edge_directory,
+    )
+    assert resolved == checkpoint.resolve()
